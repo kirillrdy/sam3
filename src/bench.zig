@@ -75,14 +75,13 @@ pub fn main(init: std.process.Init) !void {
     var img = try sam3.decodeImage(allocator, file_bytes);
     defer img.deinit(allocator);
 
-    const rgb_image = sam3.RgbImage.fromImage(img);
     const t_load_end = now(io);
     const load_ms = @as(f64, @floatFromInt(elapsedNs(t_load_start, t_load_end))) / 1_000_000.0;
     std.debug.print("Loaded {s}: {d}x{d} ({d} bytes RGB24) in {d:.2} ms\n\n", .{
         image_path,
-        rgb_image.width,
-        rgb_image.height,
-        rgb_image.pixels.len,
+        img.width,
+        img.height,
+        img.rawBytes().len,
         load_ms,
     });
 
@@ -94,7 +93,7 @@ pub fn main(init: std.process.Init) !void {
             const t0 = now(io);
             const prep = try sam3.preprocessCpu(
                 allocator,
-                rgb_image,
+                img,
                 .{ 0.485, 0.456, 0.406 },
                 .{ 0.229, 0.224, 0.225 },
             );
@@ -112,7 +111,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const t_enc_cold_start = now(io);
-    var cold_embedding = try model.encodeForText(rgb_image);
+    var cold_embedding = try model.encodeForText(img);
     const t_enc_cold_end = now(io);
     cold_embedding.deinit();
     const enc_cold_ms = @as(f64, @floatFromInt(elapsedNs(t_enc_cold_start, t_enc_cold_end))) / 1_000_000.0;
@@ -125,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (0..vision_runs) |i| {
         const t0 = now(io);
-        var emb = try model.encodeForText(rgb_image);
+        var emb = try model.encodeForText(img);
         const t1 = now(io);
         vision_durations[i] = elapsedNs(t0, t1);
         if (i + 1 == vision_runs) {

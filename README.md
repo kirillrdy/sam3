@@ -26,8 +26,7 @@ exe.root_module.addImport("sam3", sam3_dep.module("sam3"));
 var model = try sam3.Model.open(allocator, io);
 defer model.deinit();
 
-// rgb is borrowed, tightly packed RGB24 data: width * height * 3 bytes.
-const image: sam3.RgbImage = .{ .pixels = rgb, .width = width, .height = height };
+// image is a zigimg image in .rgb24 format, e.g. from sam3.decodeImage(allocator, bytes).
 var embedding = try model.encodePoints(image);
 defer embedding.deinit();
 var masks = try model.segment(&embedding, &.{.{ .x = 0.5, .y = 0.5, .label = .positive }});

@@ -9,17 +9,6 @@ pub const Image = zigimg.Image;
 pub const Point = @import("point.zig").Point;
 pub const PointLabel = @import("point.zig").Label;
 
-/// Borrowed, tightly packed RGB pixels. The caller retains ownership.
-pub const RgbImage = struct {
-    pixels: []const u8,
-    width: usize,
-    height: usize,
-
-    pub fn fromImage(img: Image) RgbImage {
-        return .{ .pixels = img.rawBytes(), .width = img.width, .height = img.height };
-    }
-};
-
 pub const FindOptions = struct {
     min_score: f32 = 0.5,
 };
@@ -146,7 +135,7 @@ pub const Model = struct {
     }
 
     /// The returned embedding owns its memory and can serve multiple point prompts.
-    pub fn encodePoints(self: *Model, img: RgbImage) !PointEmbedding {
+    pub fn encodePoints(self: *Model, img: Image) !PointEmbedding {
         const vision = self.vision orelse return error.PointModelsNotLoaded;
         return .{ .levels = try encodeImage(self.allocator, vision, img, @splat(0.5), @splat(0.5), &embedding_names) };
     }
@@ -196,7 +185,7 @@ pub const Model = struct {
     }
 
     /// The returned embedding owns its memory and can serve multiple text prompts.
-    pub fn encodeForText(self: *Model, img: RgbImage) !TextImageEmbedding {
+    pub fn encodeForText(self: *Model, img: Image) !TextImageEmbedding {
         return .{ .levels = try encodeImage(
             self.allocator,
             self.concept_vision,
@@ -256,7 +245,7 @@ fn openSession(
 fn encodeImage(
     allocator: std.mem.Allocator,
     session: onnx.Session,
-    img: RgbImage,
+    img: Image,
     mean: [3]f32,
     deviation: [3]f32,
     comptime output_names: []const [*:0]const u8,
@@ -436,13 +425,11 @@ fn max(values: []const f32) f32 {
 }
 
 /// Resizes and normalizes an RGB image into the planar float tensor expected by the vision encoders.
-pub fn preprocessCpu(allocator: std.mem.Allocator, img: RgbImage, mean: [3]f32, deviation: [3]f32) ![]f32 {
+pub fn preprocessCpu(allocator: std.mem.Allocator, img: Image, mean: [3]f32, deviation: [3]f32) ![]f32 {
+    if (img.pixelFormat() != .rgb24) return error.UnsupportedPixelFormat;
     if (img.width == 0 or img.height == 0) return error.InvalidImage;
-    const pixel_count = std.math.mul(usize, img.width, img.height) catch return error.InvalidImage;
-    const byte_count = std.math.mul(usize, pixel_count, 3) catch return error.InvalidImage;
-    if (img.pixels.len != byte_count) return error.InvalidImage;
-
-    const pixels = img.pixels;
+    const pixels = img.rawBytes();
+    if (pixels.len != img.width * img.height * 3) return error.InvalidImage;
     const plane_size = image_size * image_size;
     const out = try allocator.alloc(f32, 3 * plane_size);
     errdefer allocator.free(out);
@@ -491,25 +478,24 @@ pub fn preprocessCpu(allocator: std.mem.Allocator, img: RgbImage, mean: [3]f32, 
     return out;
 }
 
-test "RGB image view validates input and preserves channel order" {
+test "preprocessCpu validates pixel format and preserves channel order" {
     const allocator = std.testing.allocator;
-    const rgb = [_]u8{ 255, 128, 0 };
-    const pixels = try preprocessCpu(allocator, .{
-        .pixels = &rgb,
-        .width = 1,
-        .height = 1,
-    }, @splat(0), @splat(1));
+
+    var rgb = try Image.create(allocator, 1, 1, .rgb24);
+    defer rgb.deinit(allocator);
+    rgb.pixels.rgb24[0] = .{ .r = 255, .g = 128, .b = 0 };
+    const pixels = try preprocessCpu(allocator, rgb, @splat(0), @splat(1));
     defer allocator.free(pixels);
 
     const plane_size = image_size * image_size;
     try std.testing.expectEqual(@as(f32, 1), pixels[0]);
     try std.testing.expectApproxEqAbs(@as(f32, 128.0 / 255.0), pixels[plane_size], 0.00001);
     try std.testing.expectEqual(@as(f32, 0), pixels[2 * plane_size]);
-    try std.testing.expectError(error.InvalidImage, preprocessCpu(allocator, .{
-        .pixels = rgb[0..2],
-        .width = 1,
-        .height = 1,
-    }, @splat(0), @splat(1)));
+
+    // Same byte size as rgb24, but a different channel order: must be rejected, not swapped.
+    var bgr = try Image.create(allocator, 1, 1, .bgr24);
+    defer bgr.deinit(allocator);
+    try std.testing.expectError(error.UnsupportedPixelFormat, preprocessCpu(allocator, bgr, @splat(0), @splat(1)));
 }
 
 test "mask planes borrow the corresponding logits" {
@@ -613,8 +599,7 @@ test "main sam3 image path: decode, preprocess, score, and composite" {
     var decoded = try decodeImage(allocator, png_bytes);
     defer decoded.deinit(allocator);
 
-    const rgb = RgbImage.fromImage(decoded);
-    const tensor = try preprocessCpu(allocator, rgb, .{ 0.5, 0.5, 0.5 }, .{ 0.5, 0.5, 0.5 });
+    const tensor = try preprocessCpu(allocator, decoded, .{ 0.5, 0.5, 0.5 }, .{ 0.5, 0.5, 0.5 });
     defer allocator.free(tensor);
 
     const plane_size = image_size * image_size;
